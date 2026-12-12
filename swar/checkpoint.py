@@ -21,6 +21,19 @@ def load(path, device="cpu", **parts):
     for name, part in parts.items():
         # a scaler saved on CPU is empty; older checkpoints have no "ema" or no scaler at all
         saved = state.get(name) if name in ("scaler", "ema") else state[name]
-        if saved:
+        if not saved:
+            continue
+        if isinstance(part, torch.nn.Module):
+            missing, unexpected = part.load_state_dict(saved, strict=False)
+            wrong = unexpected + [k for k in missing if k not in getattr(part, "ADDED_LATER", ())]
+            if wrong:
+                raise RuntimeError(f"{path}: {name} does not match the model: {wrong}")
+        else:
+            if isinstance(part, torch.optim.Optimizer):
+                # parameters added to the model later come last; Adam starts their state from zero
+                have = [len(g["params"]) for g in part.param_groups]
+                had = [len(g["params"]) for g in saved["param_groups"]]
+                if len(have) == len(had) == 1 and had[0] < have[0]:
+                    saved["param_groups"][0]["params"] = list(range(have[0]))
             part.load_state_dict(saved)
     return state["step"]
