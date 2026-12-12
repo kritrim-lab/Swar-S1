@@ -3,6 +3,7 @@
     HF_TOKEN=... python prepare_rasa.py --out /content/rasa
 
 Writes <out>/train.txt (train on this) and <out>/test.txt (unseen sentences, never train on these).
+Emotional clips end with their style (`path|text|angry`); all other recording styles are neutral.
 Each 250-300 MB shard is deleted once converted. Re-running skips finished shards.
 """
 import argparse
@@ -19,8 +20,9 @@ import torchaudio
 from swar.data import SR
 
 REPO = "ai4bharat/Rasa"
-# the model has no style input, so emotional clips would only blur the neutral voice
-EXCLUDED_STYLES = {"ANGER", "DISGUST", "FEAR", "HAPPY", "SAD", "SURPRISE"}
+# Rasa's emotion names -> ours (swar.data.STYLES); WIKI, NEWS, CONV and the rest are all neutral speech
+EMOTIONS = {"ANGER": "angry", "DISGUST": "disgusted", "FEAR": "fearful", "HAPPY": "happy", "SAD": "sad",
+            "SURPRISE": "surprised"}
 
 
 def list_shards():
@@ -37,7 +39,7 @@ def fetch(shard, folder):
 
 
 def convert_shard(parquet, wavs, gender):
-    """Writes this speaker's clips into wavs/. Returns manifest lines and {(style, kept): seconds}."""
+    """Writes this speaker's clips into wavs/. Returns manifest lines and {style: seconds}."""
     import pyarrow.parquet as pq
 
     lines, seconds = [], collections.Counter()
@@ -47,10 +49,8 @@ def convert_shard(parquet, wavs, gender):
             if row["gender"] != gender:
                 continue
             audio, rate = sf.read(io.BytesIO(row["audio"]["bytes"]), dtype="float32", always_2d=True)
-            kept = row["style"].upper() not in EXCLUDED_STYLES
-            seconds[row["style"], kept] += len(audio) / rate
-            if not kept:
-                continue
+            emotion = EMOTIONS.get(row["style"].upper())
+            seconds[row["style"]] += len(audio) / rate
             name = row["filename"].removesuffix(".wav")
             if not re.fullmatch(r"\w[\w.-]*", name):  # it becomes a path, so trust nothing odd
                 raise ValueError(f"unsafe file name in {parquet}: {name!r}")
@@ -58,7 +58,8 @@ def convert_shard(parquet, wavs, gender):
             if rate != SR:
                 wav = torchaudio.functional.resample(wav, rate, SR)
             sf.write(wavs / f"{name}.wav", wav.clamp(-1, 1).numpy(), SR, subtype="PCM_16")
-            lines.append(f"{wavs.name}/{name}.wav|{' '.join(row['text'].split())}\n")
+            label = f"|{emotion}" if emotion else ""
+            lines.append(f"{wavs.name}/{name}.wav|{' '.join(row['text'].split())}{label}\n")
     return lines, seconds
 
 
@@ -95,8 +96,8 @@ def main(argv=None):
         text = "".join(p.read_text(encoding="utf-8") for p in parts)
         (args.out / f"{split}.txt").write_text(text, encoding="utf-8")
         print(f"{split}.txt: {text.count(chr(10))} clips")
-    for (style, kept), total in sorted(totals.items()):
-        print(f"  {'kept   ' if kept else 'dropped'} {style:16} {total / 3600:6.2f} h  (this run)")
+    for style, total in sorted(totals.items()):
+        print(f"  {style:16} {total / 3600:6.2f} h  (this run)")
 
 
 if __name__ == "__main__":
