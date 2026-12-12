@@ -13,10 +13,11 @@ import soundfile as sf
 import torch
 
 import prepare_rasa
+import say
 import train
 import train_vocoder
 from swar import checkpoint
-from swar.data import HOP, SR, normalise, text_to_ids, wav_to_mel
+from swar.data import HOP, SR, STYLES, normalise, split_styles, text_to_ids, wav_to_mel
 from swar.model import monotonic_alignment_search
 
 
@@ -74,7 +75,7 @@ def test_train_resume_and_synth():
         lines = []
         for i, (text, seconds) in enumerate([("नमस्ते।", 1.0), ("मेरो घर", 1.4), ("धन्यवाद", 0.8)]):
             sf.write(tmp / f"{i}.wav", 0.1 * torch.randn(int(SR * seconds)).numpy(), SR)
-            lines.append(f"{i}.wav|{text}")
+            lines.append(f"{i}.wav|{text}" + ("|sad" if i == 1 else ""))
         (tmp / "manifest.txt").write_text("\n".join(lines), encoding="utf-8")
         ckpt = str(tmp / "ckpt" / "a.pt")
         args = ["--data", str(tmp / "manifest.txt"), "--ckpt", ckpt, "--batch-size", "3", "--workers", "0"]
@@ -217,10 +218,11 @@ def test_prepare_rasa():
             prepare_rasa.list_shards, prepare_rasa.fetch = real
         assert len(fetched) == 2, "a rerun downloaded finished shards again"
         for split in ("train", "test"):
-            assert (out / f"{split}.txt").read_text(encoding="utf-8") == f"{split}/F_NEWS_1.wav|नमस्ते घर\n"
+            assert (out / f"{split}.txt").read_text(encoding="utf-8") == (
+                f"{split}/F_NEWS_1.wav|नमस्ते घर\n{split}/F_FEAR_1.wav|नमस्ते घर|fearful\n")
             info = sf.info(str(out / split / "F_NEWS_1.wav"))
             assert (info.samplerate, info.subtype, info.frames) == (SR, "PCM_16", SR)
-        assert sorted(p.name for p in out.rglob("*.wav")) == ["F_NEWS_1.wav"] * 2, "male or emotional clip kept"
+        assert sorted(p.name for p in out.rglob("*.wav")) == ["F_FEAR_1.wav"] * 2 + ["F_NEWS_1.wav"] * 2, "male clip kept"
         assert not list(out.rglob("*.parquet")), "downloaded shard was not deleted"
 
 
@@ -236,8 +238,61 @@ def test_nan_is_not_saved():
     raise AssertionError("NaN weights were saved")
 
 
+def test_styles():
+    sad, happy = STYLES.index("sad"), STYLES.index("happy")
+    assert split_styles("क [sad] ख ग [ Happy ]घ") == [(0, "क"), (sad, "ख ग"), (happy, "घ")]
+    assert split_styles("[sad]") == [] and split_styles("") == []
+    try:
+        split_styles("[shouting] क")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an unknown tag was accepted")
+
+    from swar.model import AcousticModel
+
+    # a checkpoint saved before styles existed: no style weights, one parameter fewer for Adam
+    torch.manual_seed(0)
+    model = AcousticModel(dim=32, encoder_layers=1, decoder_layers=1)
+    older = [p for name, p in model.named_parameters() if name != "style.weight"]
+    optimizer = torch.optim.AdamW(older, lr=1e-3)
+    sum(p.sum() for p in older).backward()
+    optimizer.step()
+    weights = {k: v for k, v in model.state_dict().items() if k != "style.weight"}
+    with tempfile.TemporaryDirectory() as tmp:
+        path = str(Path(tmp) / "old.pt")
+        torch.save({"model": weights, "ema": weights, "optimizer": optimizer.state_dict(), "step": 7}, path)
+        new = AcousticModel(dim=32, encoder_layers=1, decoder_layers=1)
+        new_optimizer = torch.optim.AdamW(new.parameters(), lr=1e-3)
+        assert checkpoint.load(path, model=new, optimizer=new_optimizer, ema=new) == 7
+        ids = torch.tensor(text_to_ids("नमस्ते"))
+        torch.manual_seed(1)
+        before = new.eval().infer(ids, steps=2)
+        torch.manual_seed(1)
+        assert torch.equal(before, new.infer(ids, steps=2, style=sad)), "an untrained style changed the voice"
+        new.train()
+        losses, _ = new(ids[None], torch.tensor([6]), torch.randn(1, 80, 20), torch.tensor([20]), torch.tensor([sad]))
+        sum(losses.values()).backward()
+        new_optimizer.step()  # the new parameter trains from a fresh Adam state
+        assert new.style.weight[sad].abs().sum() > 0 and new.style.weight[0].abs().sum() == 0
+        broken = dict(weights, extra=torch.zeros(1))
+        torch.save({"model": broken, "step": 7}, path)
+        try:
+            checkpoint.load(path, model=new)
+        except RuntimeError:
+            return
+    raise AssertionError("a checkpoint with unknown weights was accepted")
+
+
+def test_pieces():
+    assert say.pieces("नमस्ते। कस्तो छ?राम्रो!") == ["नमस्ते।", "कस्तो छ?", "राम्रो!"]
+    assert say.pieces("के?! ३.५ किलो. ठीक") == ["के?!", "३.५ किलो.", "ठीक"]
+    assert say.pieces("विराम बिना") == ["विराम बिना"]
+    assert say.pieces("   ") == []
+
+
 if __name__ == "__main__":
     for test in (test_alignment, test_text, test_numbers, test_train_resume_and_synth, test_learns_alignment, test_vocoder_learns,
-                 test_nan_is_not_saved, test_prepare_rasa):
+                 test_nan_is_not_saved, test_prepare_rasa, test_styles, test_pieces):
         test()
         print("ok", test.__name__)
