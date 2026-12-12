@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from .data import N_MELS, SYMBOLS
+from .data import N_MELS, STYLES, SYMBOLS
 
 SIGMA_MIN = 1e-4  # noise left at the end of the flow
 
@@ -109,6 +109,8 @@ def monotonic_alignment_search(score, text_lens, mel_lens):
 
 
 class AcousticModel(nn.Module):
+    ADDED_LATER = ("style.weight",)  # older checkpoints lack these: they keep their starting value
+
     def __init__(self, dim=192, heads=2, encoder_layers=4, decoder_layers=6):
         super().__init__()
         self.embed = nn.Embedding(len(SYMBOLS), dim, padding_idx=0)
@@ -118,11 +120,18 @@ class AcousticModel(nn.Module):
         # shortcut: attends over whole clips (up to 15 s); on out-of-memory lower --batch-size,
         # and if that is not enough train the decoder on random 2-4 s crops
         self.decoder = FlowDecoder(dim, heads, decoder_layers)
+        # one vector per style, added to every character. All start at zero, so a model trained before
+        # styles existed speaks exactly as before; neutral (padding_idx) stays zero for good.
+        # Registered last: its optimizer state comes after the older parameters'.
+        self.style = nn.Embedding(len(STYLES), dim, padding_idx=0)
+        nn.init.zeros_(self.style.weight)
 
-    def encode(self, ids, mask):
+    def encode(self, ids, mask, styles=None):
         x = self.embed(ids)
         for block in self.encoder:
             x = block(x, mask)
+        if styles is not None:  # after the encoder: sounds, durations and the decoder all see it
+            x = (x + self.style(styles)[:, None]) * mask.unsqueeze(-1)
         # mu reads the whole sentence: in real speech a letter's sound depends on its neighbours.
         # On tiny data this can memorise a wrong alignment, which the diagonal warm-up counters.
         return x, self.to_mu(x) * mask.unsqueeze(-1)
@@ -136,7 +145,7 @@ class AcousticModel(nn.Module):
             x = x + self.decoder(x, t, condition, mask) / steps
         return x * mask.unsqueeze(-1)
 
-    def forward(self, ids, id_lens, mels, mel_lens, diagonal=0.0):
+    def forward(self, ids, id_lens, mels, mel_lens, styles=None, diagonal=0.0):
         """mels [B, N_MELS, T]. Returns (losses dict, alignment [B, text, T]).
 
         diagonal > 0 nudges the alignment toward an even left-to-right reading; use it early on.
@@ -144,7 +153,7 @@ class AcousticModel(nn.Module):
         text_mask = lengths_to_mask(id_lens, ids.shape[1])
         mel_mask = lengths_to_mask(mel_lens, mels.shape[2])
         target = mels.transpose(1, 2)
-        x, mu = self.encode(ids, text_mask)
+        x, mu = self.encode(ids, text_mask, styles)
 
         # log-likelihood of each real frame under a unit Gaussian centred on each character's mu
         # autocast off: mixed precision would run this matmul in fp16 and blur the alignment
@@ -177,11 +186,11 @@ class AcousticModel(nn.Module):
         return {"flow": flow_loss, "prior": prior_loss, "duration": duration_loss}, align
 
     @torch.no_grad()
-    def infer(self, ids, speed=1.0, steps=32, temperature=1.0):
-        """ids [text] -> mel [N_MELS, T] for one sentence. Call .eval() first."""
+    def infer(self, ids, speed=1.0, steps=32, temperature=1.0, style=0):
+        """ids [text] -> mel [N_MELS, T] for one sentence; style indexes STYLES. Call .eval() first."""
         ids = ids[None]
         mask = torch.ones_like(ids, dtype=torch.bool)
-        x, _ = self.encode(ids, mask)
+        x, _ = self.encode(ids, mask, torch.tensor([style], device=ids.device))
         # cap at 100 frames (1.2 s) per character so a bad checkpoint cannot exhaust memory
         frames = (self.duration(x, mask).exp() / speed).round().long().clamp(1, 100)[0]
         x = x[0].repeat_interleave(frames, dim=0)[None]
