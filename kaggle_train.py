@@ -8,8 +8,8 @@ import os, re, subprocess, sys, threading, time
 from kaggle_secrets import UserSecretsClient
 from IPython.display import Audio, display
 
-VOCODER_STEPS, SPEECH_STEPS = 100000, 135000
-VOCODER_FROM, SPEECH_FROM = 50000, 75000
+VOCODER_STEPS, SPEECH_STEPS = 220000, 295000
+VOCODER_FROM, SPEECH_FROM = 160000, 215000
 os.environ["HF_TOKEN"] = UserSecretsClient().get_secret("HF_TOKEN").strip()
 started = time.time()
 code, data = "/tmp/Swar", "/tmp/rasa"
@@ -46,7 +46,7 @@ assert subprocess.check_output(["nvidia-smi", "-L"], text=True).count("GPU ") >=
 if not os.path.isdir(code):
     run("git", "clone", "https://github.com/kritrim-lab/Swar.git", code)
 run("git", "-C", code, "pull")
-assert "EMA_DECAY" in open(f"{code}/train.py", encoding="utf-8").read(), "old code: push first"
+assert "def split_styles" in open(f"{code}/swar/data.py", encoding="utf-8").read(), "old code: push first"
 run(sys.executable, "-m", "pip", "install", "-q", "-r", f"{code}/requirements.txt")
 # take the furthest copy of each checkpoint, load both models and report progress before any training
 open("/tmp/progress.py", "w").write("""
@@ -90,8 +90,9 @@ for line in open(f"{data}/test.txt", encoding="utf-8"):
     wav, text = line.strip().split("|", 1)
     if 40 <= len(text) <= 100 and re.fullmatch(allowed, text):
         break
-run(sys.executable, "synth.py", "--ckpt", acoustic, "--vocoder", voc, "--text", text,
-    "--out", "/kaggle/working/vocoder.wav", cwd=code)
 print(text)
 print("Real recording"); display(Audio(f"{data}/{wav}"))
-print("Our model + our vocoder"); display(Audio("/kaggle/working/vocoder.wav"))
+for style in ("neutral", "angry", "disgusted", "fearful", "happy", "sad", "surprised"):
+    run(sys.executable, "synth.py", "--ckpt", acoustic, "--vocoder", voc, "--text", f"[{style}] {text}",
+        "--out", f"/kaggle/working/{style}.wav", cwd=code)
+    print(f"Our model, {style}"); display(Audio(f"/kaggle/working/{style}.wav"))
