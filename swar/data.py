@@ -20,6 +20,8 @@ SYMBOLS = (
     + ["‌", "‍"]  # ZWNJ / ZWJ change how Nepali conjuncts are read
 )
 IDS = {s: i for i, s in enumerate(SYMBOLS)}
+# Speaking styles, written as [angry] etc. in text to speak. Order is baked into checkpoints: only append.
+STYLES = ("neutral", "angry", "disgusted", "fearful", "happy", "sad", "surprised")
 # curly quotes and long dashes sound the same as their plain forms
 PLAIN = str.maketrans("\u2018\u2019\u201c\u201d\u2013\u2014", "''\"\"--")
 
@@ -80,6 +82,20 @@ def text_to_ids(text):
     return [IDS[c] for c in text]
 
 
+def split_styles(text):
+    """'[sad] a [happy] b' -> [(5, 'a'), (4, 'b')]. A tag lasts until the next one; before any tag: neutral."""
+    parts, style = [], 0
+    for i, piece in enumerate(re.split(r"\[([^\[\]]*)\]", text)):
+        if i % 2:
+            name = piece.strip().lower()
+            if name not in STYLES:
+                raise ValueError(f"unknown tag [{piece}], use one of: {' '.join(f'[{s}]' for s in STYLES)}")
+            style = STYLES.index(name)
+        elif piece.strip():
+            parts.append((style, piece.strip()))
+    return parts
+
+
 def wav_to_mel(wav):
     """wav [..., samples] -> normalised log-mel [..., N_MELS, frames]."""
     return (_mel.to(wav.device)(wav).clamp(min=1e-5).log() - MEL_MEAN) / MEL_STD
@@ -93,7 +109,7 @@ def mel_to_wav(mel):
 
 
 class TTSDataset(torch.utils.data.Dataset):
-    """Manifest lines are `audio_path|text`, paths relative to the manifest."""
+    """Manifest lines are `audio_path|text` or `audio_path|text|style`, paths relative to the manifest."""
 
     def __init__(self, manifest, max_seconds=15.0):
         manifest = Path(manifest)
@@ -102,8 +118,9 @@ class TTSDataset(torch.utils.data.Dataset):
             if not line.strip():
                 continue
             name, sep, text = line.partition("|")
-            if not sep:
-                raise ValueError(f"{manifest}:{number}: expected audio_path|text")
+            text, _, style = text.partition("|")
+            if not sep or (style or "neutral") not in STYLES:
+                raise ValueError(f"{manifest}:{number}: expected audio_path|text or audio_path|text|style")
             path = manifest.parent / name
             bad = [c for c in normalise(text) if c not in IDS]
             if bad:  # e.g. Latin words or %, which are spoken as words we cannot guess
@@ -117,7 +134,7 @@ class TTSDataset(torch.utils.data.Dataset):
             if not ids or seconds > max_seconds or len(ids) > seconds * SR / HOP:
                 skipped += 1
                 continue
-            self.items.append((path, ids))
+            self.items.append((path, ids, STYLES.index(style or "neutral")))
         print(f"{len(self.items)} clips loaded, {skipped} skipped")
         if unknown:
             print(f"unsupported characters (their lines were skipped): {dict(unknown.most_common())}")
@@ -128,19 +145,19 @@ class TTSDataset(torch.utils.data.Dataset):
         return len(self.items)
 
     def __getitem__(self, i):
-        path, ids = self.items[i]
+        path, ids, style = self.items[i]
         wav, sr = sf.read(str(path), dtype="float32", always_2d=True)
         wav = torch.from_numpy(wav.mean(axis=1))
         # shortcut: resample + mel on every read, precompute to disk if the GPU sits waiting
         if sr != SR:
             wav = torchaudio.functional.resample(wav, sr, SR)
-        return torch.tensor(ids), wav_to_mel(wav)
+        return torch.tensor(ids), wav_to_mel(wav), style
 
 
 def collate(batch):
-    ids, mels = zip(*batch)
+    ids, mels, styles = zip(*batch)
     id_lens = torch.tensor([len(x) for x in ids])
     mel_lens = torch.tensor([m.shape[1] for m in mels])
     ids = torch.nn.utils.rnn.pad_sequence(ids, batch_first=True)
     mels = torch.nn.utils.rnn.pad_sequence([m.T for m in mels], batch_first=True).transpose(1, 2)
-    return ids, id_lens, mels, mel_lens
+    return ids, id_lens, mels, mel_lens, torch.tensor(styles)
