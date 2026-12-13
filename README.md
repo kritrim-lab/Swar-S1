@@ -14,6 +14,21 @@ Nepali text -> encoder -> alignment / durations -> flow decoder -> mel spectrogr
 | Vocoder generator | 13.5M | yes |
 | Vocoder discriminators | 41.4M | no, training only |
 
+## Use the released model: Swar S 1
+
+Trained weights (speech 295k steps, vocoder 220k, one female voice, seven styles) are on Hugging Face:
+[Kritrim-lab/swar-s1](https://huggingface.co/Kritrim-lab/swar-s1) (CC BY 4.0, trained on AI4Bharat Rasa).
+
+```
+pip install -r requirements.txt
+hf download Kritrim-lab/swar-s1 --local-dir weights
+python synth.py --ckpt weights/swar_acoustic.pt --vocoder weights/swar_vocoder.pt \
+    --text "[happy] नमस्ते, म स्वर हुँ।" --out hello.wav
+```
+
+Style tags: `[angry]` `[disgusted]` `[fearful]` `[happy]` `[sad]` `[surprised]`; no tag is neutral.
+Code licence: MIT (`LICENSE`).
+
 ## Train (Google Colab or Kaggle, GPU runtime)
 
 PyTorch is preinstalled on both. Make a manifest with one `audio_path|text` line per clip
@@ -60,6 +75,6 @@ python train.py --data /content/rasa/train.txt --ckpt /content/ckpt/acoustic.pt
 python train_vocoder.py --data /content/rasa/train --ckpt /content/ckpt/vocoder.pt
 ```
 
-It downloads about 18 GB (both speakers are mixed in the same files) and keeps the female,
-non-emotional clips as 22.05 kHz audio. Sentences in `test.txt` are never trained on: use them to
+It downloads about 18 GB (both speakers are mixed in the same files) and keeps the female clips,
+including the six emotions (labelled in the manifest's third field), as 22.05 kHz audio. Sentences in `test.txt` are never trained on: use them to
 judge how the model reads new text.
