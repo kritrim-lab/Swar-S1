@@ -25,7 +25,7 @@ def run(*command):   # torch stays out of the notebook kernel: everything heavy 
     return "".join(lines)
 
 if not os.path.isdir(code):
-    run("git", "clone", "https://github.com/kritrim-lab/Swar.git", code)
+    run("git", "clone", "https://github.com/kritrim-lab/Swar-S1.git", code)
 run("git", "-C", code, "pull")
 assert '"ema"' in open(f"{code}/swar/checkpoint.py", encoding="utf-8").read(), "old code: push first"
 run(sys.executable, "-m", "pip", "install", "-q", "-r", f"{code}/requirements.txt")
