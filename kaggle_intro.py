@@ -34,7 +34,7 @@ def furthest(name):   # torch stays out of the notebook kernel, so each step is 
 if os.path.isdir(code):
     run("git", "-C", code, "pull")
 else:
-    run("git", "clone", "https://github.com/kritrim-lab/Swar.git", code)
+    run("git", "clone", "https://github.com/kritrim-lab/Swar-S1.git", code)
 assert '"ema"' in open(f"{code}/swar/checkpoint.py", encoding="utf-8").read(), "old code: push first"
 acoustic, vocoder = furthest("acoustic_v2.pt"), furthest("vocoder.pt")
 
