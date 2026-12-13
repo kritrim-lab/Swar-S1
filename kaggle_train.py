@@ -44,7 +44,7 @@ def run(*command, cwd=None):
 
 assert subprocess.check_output(["nvidia-smi", "-L"], text=True).count("GPU ") >= 2, "pick GPU T4 x2"
 if not os.path.isdir(code):
-    run("git", "clone", "https://github.com/kritrim-lab/Swar.git", code)
+    run("git", "clone", "https://github.com/kritrim-lab/Swar-S1.git", code)
 run("git", "-C", code, "pull")
 assert "def split_styles" in open(f"{code}/swar/data.py", encoding="utf-8").read(), "old code: push first"
 run(sys.executable, "-m", "pip", "install", "-q", "-r", f"{code}/requirements.txt")
